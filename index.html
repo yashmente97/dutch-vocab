@@ -651,6 +651,7 @@
     opacity:0;pointer-events:none;z-index:5;background:var(--card);}
   .swipe-tag.yes{right:20px;color:var(--green);border-color:var(--green);transform:rotate(10deg);}
   .swipe-tag.no{left:20px;color:var(--red);border-color:var(--red);transform:rotate(-10deg);}
+  .fc-count{text-align:center;font-size:13px;font-weight:600;color:var(--green,#2e9e5b);margin-bottom:10px;}
   .fc-swipe-hint{text-align:center;font-size:12px;color:var(--muted);margin-top:10px;}
   .steps{align-items:center;}
   .step-n{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;font-weight:700;margin-right:6px;
@@ -912,7 +913,7 @@
 /* ============================================================
    Dutch Vocab Trainer — single-file app
    ============================================================ */
-const APP_VERSION = '1.6.6';   // bump on meaningful changes; surfaced in the header
+const APP_VERSION = '1.6.7';   // bump on meaningful changes; surfaced in the header
 const LS = {
   deck: 'dvt_deck_v1',
   prog: 'dvt_progress_v1',
@@ -1132,12 +1133,14 @@ function speedDot(type, elapsed){
   return `<span class="speed-dot ${cls}" title="${(elapsed/1000).toFixed(1)}s — ${label} (your median for ${type}s ≈ ${(median/1000).toFixed(1)}s)"></span>`;
 }
 
+let goalShownAt = 0;
 function showGoalCelebration(){
   const acc = session.answered > 0 ? Math.round((session.correct/session.answered)*100) : 0;
   document.getElementById('goalStats').innerHTML =
     `Words answered today: <b>${streakInfo.todayCount}</b><br>`+
     `🔥 Streak: <b>${currentStreak()} day${currentStreak()===1?'':'s'}</b><br>`+
     `This session: <b>${session.correct} / ${session.answered}</b> correct (${acc}%)`;
+  goalShownAt = Date.now();
   show('goalModal');
 }
 
@@ -1809,7 +1812,7 @@ document.getElementById('scopeMultiToggle').addEventListener('click', () => {
 });
 document.getElementById('scopeMultiGo').addEventListener('click', () => { if(pickerDraft.length) applyScope('custom', pickerDraft); });
 document.getElementById('goalContinue').addEventListener('click', () => { hide('goalModal'); next(); });
-document.getElementById('goalRest').addEventListener('click', () => { hide('goalModal'); toast('See you for the next streak day! 👋'); });
+document.getElementById('goalRest').addEventListener('click', () => { hide('goalModal'); next(); toast('See you for the next streak day! 👋'); });
 
 /* ---------- ☰ menu ---------- */
 (function(){
@@ -2249,7 +2252,7 @@ function renderFlashcardQuestion(w){
   if(w.type === 'preposition' && w.phrase) prepPromptSet(w);
   else { document.getElementById('promptText').textContent = w.english || '—'; document.getElementById('promptSub').textContent = ''; }
 
-  document.getElementById('fields').innerHTML = `<div id="fcPhase1">
+  document.getElementById('fields').innerHTML = `<div id="fcPhase1">${fcDays(fcRec(w.id)) > 0 ? `<div class="fc-count">✓ ${fcDays(fcRec(w.id))} of ${FC_READY_DAYS} · know it once more and it moves to Type it</div>` : ''}
     <button class="snt-show-btn" type="button" id="fcShow">🃏 Show answer <kbd>↵</kbd></button>
   </div>`;
   document.getElementById('fcShow').addEventListener('click', revealFlashcard);
@@ -2371,6 +2374,7 @@ function advanceFlashcard(knew){
 function reduceMotion(){ return window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches; }
 function isTouchDevice(){ return window.matchMedia && matchMedia('(pointer: coarse)').matches; }
 let fcAnimating = false;
+let fcQueuedReveal = false;   // Enter pressed while the old card flies out: show the next answer right away
 function swipeTags(card, dir, strength){
   let yes = card.querySelector('.swipe-tag.yes'), no = card.querySelector('.swipe-tag.no');
   if(!yes){ card.insertAdjacentHTML('beforeend', '<div class="swipe-tag yes">KNEW IT</div><div class="swipe-tag no">AGAIN</div>');
@@ -2384,7 +2388,7 @@ function flyCardOut(card, knew, fromDx){
   const a = card.animate([
     { transform: `translateX(${fromDx}px) rotate(${fromDx / 18}deg)`, opacity: 1 },
     { transform: `translateX(${dir * w}px) rotate(${dir * 22}deg)`, opacity: 0 }],
-    { duration: 260, easing: 'cubic-bezier(.4,0,.7,.4)', fill: 'forwards' });
+    { duration: 120, easing: 'cubic-bezier(.4,0,.7,.4)', fill: 'forwards' });
   card.style.transform = '';
   let done = false;
   const finish = () => {
@@ -2393,16 +2397,38 @@ function flyCardOut(card, knew, fromDx){
     try { advanceFlashcard(knew); } finally {
       a.cancel();
       card.animate([{ transform: 'translateY(16px) scale(.97)', opacity: 0 }, { transform: 'none', opacity: 1 }],
-                   { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
+                   { duration: 160, easing: 'cubic-bezier(.2,.8,.2,1)' });
       fcAnimating = false;
+      const q = fcQueuedReveal; fcQueuedReveal = false;
+      slowEnd();
+      if(q && current && currentSubmode === 'flashcards' && !flashcardRevealed && !document.querySelector('.modal-bg.show')) revealFlashcard();
     }
   };
   a.onfinish = finish;
-  setTimeout(finish, 420);   // never get stuck if the animation is paused (app in background)
+  setTimeout(finish, 200);   // never get stuck if the animation is paused (app in background)
+}
+// ---- Slow-card log: if a key press takes over 0.8 s to show its result, note where the time went.
+// Only on this device (never synced); shown in Settings when there is something in it.
+const LS_SLOW = 'dv_slow_cards', SLOW_MS = 800;
+let slowKeyAt = 0, slowCur = null;
+function slowLog(){ try{ return JSON.parse(localStorage.getItem(LS_SLOW) || '[]'); }catch(e){ return []; } }
+function slowStart(what){ const now = performance.now(); slowCur = { what, key: slowKeyAt || now, start: now, wasHidden: document.hidden }; slowKeyAt = 0; }
+function slowEnd(){
+  const c = slowCur; slowCur = null; if(!c) return;
+  const done = performance.now();
+  requestAnimationFrame(() => setTimeout(() => {
+    const end = performance.now(), total = end - c.key;
+    if(total < SLOW_MS || document.hidden || c.wasHidden) return;   // background tabs are slowed down on purpose
+    const a = slowLog();
+    a.push({ at: new Date().toISOString(), v: APP_VERSION, step: c.what, total: Math.round(total), beforeKey: Math.round(c.start - c.key),
+             work: Math.round(done - c.start), draw: Math.round(end - done), left: pool().length, sync: syncStatus, audio: _preloadedAudio.size });
+    try{ localStorage.setItem(LS_SLOW, JSON.stringify(a.slice(-30))); }catch(e){}
+  }, 0));
 }
 function gradeFlashcard(knew){
   if(fcAnimating || !flashcardRevealed) return;
-  if(reduceMotion()){ advanceFlashcard(knew); return; }
+  slowStart('next');
+  if(reduceMotion()){ advanceFlashcard(knew); slowEnd(); return; }
   fcAnimating = true;
   flyCardOut(document.getElementById('card'), knew, 0);
 }
@@ -3435,12 +3461,14 @@ function prefetchCardAudio(w){
 }
 
 async function tryPlayPreGenerated(text, onEnd){
+  const token = _speakQueueToken, stale = () => token !== _speakQueueToken;   // stopAudio() ran: you've moved on
   const base = (settings.audioBaseUrl || '').replace(/\/+$/, '');
   if(!base) return false;
   const norm = normalizeForAudio(text);
   if(!norm) return false;
   const hash = await audioHash(norm);
   const cached = _audioCache.get(hash);
+  if(stale()) return true;
   if(cached === 'miss') return false;
   const url = `${base}/${hash}.mp3`;
   try{
@@ -3453,6 +3481,7 @@ async function tryPlayPreGenerated(text, onEnd){
       }
       _audioCache.set(hash, 'hit');
     }
+    if(stale()) return true;
     // Cancel any in-progress audio (browser TTS or previous MP3)
     if('speechSynthesis' in window) window.speechSynthesis.cancel();
     if(_currentAudio){ try{ _currentAudio.pause(); }catch{} }
@@ -3476,6 +3505,7 @@ async function tryPlayPreGenerated(text, onEnd){
       await a.play();
       return true;
     } catch(playErr){
+      if(stale()) return true;   // stopped on purpose: don't retry the old word over the new card
       // Preloaded Audio may still be buffering, or browser rejected the source.
       // Retry with a fresh Audio element for this hash.
       try {
@@ -3486,10 +3516,12 @@ async function tryPlayPreGenerated(text, onEnd){
         await fresh.play();
         return true;
       } catch(_) {
+        if(stale()) return true;
         return false;   // triggers browserTTS fallback in the caller
       }
     }
   }catch(e){
+    if(stale()) return true;
     _audioCache.set(hash, 'miss');
     return false;
   }
@@ -4093,7 +4125,13 @@ document.addEventListener('keydown', e=>{
   // close modals on Esc; also dismiss the typo-grace prompt with Esc
   if(e.key==='Escape'){
     if(closePromptActive){ e.preventDefault(); document.getElementById('closeNo').click(); return; }
-    closeModals(); return;
+    const goalOpen = document.getElementById('goalModal').classList.contains('show');
+    closeModals(); if(goalOpen) next(); return;           // the answered card must not stay on screen
+  }
+  if(e.key === 'Enter' && document.getElementById('goalModal').classList.contains('show')){
+    e.preventDefault();
+    if(!e.repeat && Date.now() - goalShownAt > 400) document.getElementById(document.activeElement && document.activeElement.id === 'goalRest' ? 'goalRest' : 'goalContinue').click();
+    return;
   }
   const modalOpen = !!document.querySelector('.modal-bg.show');
   if(modalOpen) return; // no practice shortcuts while a popup is open
@@ -4146,8 +4184,12 @@ document.addEventListener('keydown', e=>{
   }
   // Flashcards: Phase 1 (Enter = Show answer) → Phase 2 (Y/Enter = knew it, N = didn't know)
   if(currentSubmode === 'flashcards' && !e.altKey && !e.metaKey && !e.ctrlKey){
+    if(e.repeat && (e.key === 'Enter' || e.code === 'KeyY' || e.code === 'KeyN')){ e.preventDefault(); return; }   // a held key is one press
+    if(fcAnimating){ if(e.key === 'Enter'){ e.preventDefault(); fcQueuedReveal = true; } return; }
+    if(!current) return;                                  // end screen: nothing to flip
+    slowKeyAt = e.timeStamp;
     if(!flashcardRevealed){
-      if(e.key === 'Enter'){ e.preventDefault(); revealFlashcard(); return; }
+      if(e.key === 'Enter'){ e.preventDefault(); slowStart('show answer'); revealFlashcard(); slowEnd(); return; }
     } else {
       if(e.code === 'KeyY' || e.key === 'Enter' || e.key === 'ArrowRight'){ e.preventDefault(); gradeFlashcard(true); return; }
       if(e.code === 'KeyN' || e.key === 'ArrowLeft'){ e.preventDefault(); gradeFlashcard(false); return; }
@@ -4297,7 +4339,12 @@ function renderSettings(){
     </div>
   </div>`;
   // Streak is no longer user-editable — it's read-only after the one-time import.
-  c.innerHTML = themeRow + goalRow + orderRow + newRow + voiceRow + rateRow + (CFG ? '' : audioRow + voiceLabelRow) + SETTING_DEFS.map(([k,t,d])=>`
+  const slow = slowLog();
+  const slowRow = slow.length ? `<div class="setrow">
+    <div><div>Slow cards: ${slow.length}</div><div class="desc">Cards that took longer than ${SLOW_MS / 1000} s to respond on this device. Slowest: ${(Math.max(...slow.map(x => x.total)) / 1000).toFixed(1)} s.</div></div>
+    <button class="btn ghost" id="slowCopy" type="button">Copy details</button>
+  </div>` : '';
+  c.innerHTML = slowRow + themeRow + goalRow + orderRow + newRow + voiceRow + rateRow + (CFG ? '' : audioRow + voiceLabelRow) + SETTING_DEFS.map(([k,t,d])=>`
     <div class="setrow">
       <div><div>${t}</div><div class="desc">${d}</div></div>
       <label class="switch"><input type="checkbox" data-set="${k}" ${settings[k]?'checked':''}/><span class="slider"></span></label>
@@ -4305,6 +4352,10 @@ function renderSettings(){
   c.querySelectorAll('input[data-set]').forEach(inp=>{
     inp.addEventListener('change', ()=>{ settings[inp.dataset.set]=inp.checked; save();
       if(current && !feedbackShown) next(); });
+  });
+  const slowBtn = document.getElementById('slowCopy');
+  if(slowBtn) slowBtn.addEventListener('click', async () => {
+    try{ await navigator.clipboard.writeText(JSON.stringify(slowLog())); toast('Copied. Paste it to Claude.'); }catch(e){ toast('Couldn’t copy.'); }
   });
   const themeSel = document.getElementById('themeSel');
   if(themeSel) themeSel.addEventListener('change', ()=>{ settings.theme = themeSel.value; save(); applyTheme(); });
@@ -4559,7 +4610,7 @@ function show(id){ document.getElementById(id).classList.add('show'); }
 function hide(id){ document.getElementById(id).classList.remove('show'); }
 function closeModals(){ if(typeof listenStop === 'function') listenStop(); document.querySelectorAll('.modal-bg.show').forEach(m=>m.classList.remove('show')); }
 document.querySelectorAll('.modal-bg').forEach(bg=>{
-  bg.addEventListener('click', e=>{ if(e.target===bg) bg.classList.remove('show'); });
+  bg.addEventListener('click', e=>{ if(e.target===bg){ bg.classList.remove('show'); if(bg.id === 'goalModal') next(); } });
 });
 
 /* ---------- toast ---------- */
