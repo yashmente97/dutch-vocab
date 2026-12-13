@@ -913,7 +913,7 @@
 /* ============================================================
    Dutch Vocab Trainer — single-file app
    ============================================================ */
-const APP_VERSION = '1.6.7';   // bump on meaningful changes; surfaced in the header
+const APP_VERSION = '1.6.8';   // bump on meaningful changes; surfaced in the header
 const LS = {
   deck: 'dvt_deck_v1',
   prog: 'dvt_progress_v1',
@@ -1558,7 +1558,8 @@ function buildFolderTree(){
   const nat = (a,b) => a.localeCompare(b, undefined, {numeric:true});
   // 'Thema 1: … · Woordenschat' (the official word list) sorts first, then '· Mondeling & schriftelijk', then topic lists ('· Het weer')
   const key = l => { const [g, s] = splitList(l); return s ? g + ' · ' + (s === 'Woordenschat' ? '0' : s.startsWith('Mondeling') ? '1' : '2' + s) : l; };
-  return Object.keys(tree).sort(nat).map(f => ({ folder: f, lists: [...tree[f]].sort((a, b) => nat(key(a), key(b))) }));
+  const extra = l => l.startsWith('Onregelmatige verba') ? 1 : 0;   // extra chapter: after the themas
+  return Object.keys(tree).sort(nat).map(f => ({ folder: f, lists: [...tree[f]].sort((a, b) => extra(a) - extra(b) || nat(key(a), key(b))) }));
 }
 // 'Thema 1: Op uitstap · Woordenschat' → ['Thema 1: Op uitstap', 'Woordenschat']; plain list names → [name, '']
 function splitList(l){ const i = l.lastIndexOf(' · '); return i > 0 ? [l.slice(0, i), l.slice(i + 3)] : [l, '']; }
@@ -2098,7 +2099,7 @@ function submitArticleAnswer(userArt){
   showFeedback(ok, items);
 }
 function renderVerbFormQuestion(w){
-  const forms = ['infinitive', 'perfectum', 'imperfectum'];
+  const forms = ['infinitive', 'perfectum', 'imperfectum'].filter(f => w[f]);   // zullen has no perfectum
   currentVerbField = forms[Math.floor(Math.random() * forms.length)];
   setupCommonHeader(w, 'verb · ' + currentVerbField);
   document.getElementById('promptText').className = 'prompt';
@@ -2666,7 +2667,7 @@ function next(forceWord){
     if(current.plural) html += inputBlock('f_plural','Plural','optional');
   }else if(current.type==='verb'){
     html += inputBlock('f_inf','Infinitief', false);
-    html += inputBlock('f_perf','Perfectum', settings.requireAux?"include hebben / zijn (or 'h' / 'z' / 'h/z')":'participle is enough');
+    html += inputBlock('f_perf','Perfectum', !current.perfectum ? 'this verb has none: leave empty' : settings.requireAux?"include hebben / zijn (or 'h' / 'z' / 'h/z')":'participle is enough');
     html += chipRow('verb');
     html += inputBlock('f_imp','Imperfectum', settings.requireBothImperfect?false:'one form is enough');
   }else{
