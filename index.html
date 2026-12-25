@@ -923,7 +923,7 @@
 /* ============================================================
    Dutch Vocab Trainer — single-file app
    ============================================================ */
-const APP_VERSION = '1.8.0';   // bump on meaningful changes; surfaced in the header
+const APP_VERSION = '1.8.1';   // bump on meaningful changes; surfaced in the header
 const LS = {
   deck: 'dvt_deck_v1',
   prog: 'dvt_progress_v1',
@@ -2022,6 +2022,7 @@ function smartQueue(p){
   }
   return { relearn, due, fresh, ahead };
 }
+let overLimitNoticeDay = '';
 function pickNext(){
   const fullPool = pool();
   if(!fullPool.length) return null;
@@ -2066,6 +2067,19 @@ function pickNext(){
   if(q.fresh.length && newWordsToday() < newPerDay()){
     pickReason = 'new'; return q.fresh[Math.floor(Math.random() * q.fresh.length)];
   }
+  // Daily limit reached: first the older words not typed yet today; then go on with ready words
+  // instead of repeating the same few (they passed Flip cards, so they are not really new).
+  const older = q.ahead.filter(x => (progress[x.w.id].lastReview || 0) < startOfToday());
+  const readyFresh = q.fresh.filter(x => isTypeReady(x));
+  if(!older.length && readyFresh.length){
+    pickReason = 'new';
+    if(overLimitNoticeDay !== todayStr()){
+      overLimitNoticeDay = todayStr();
+      setTimeout(() => toast(`✅ Today's ${newPerDay()} new words are done. Going on with the other words that are ready to type.`), 300);
+    }
+    return readyFresh[Math.floor(Math.random() * readyFresh.length)];
+  }
+  if(older.length) q.ahead = older;
   pickReason = 'ahead';
   if(aheadNoticeDay !== todayStr()){
     aheadNoticeDay = todayStr();
@@ -2805,7 +2819,7 @@ function updateStats(){
     const q = smartQueue(p);
     const dueN = q.relearn.length + q.due.length;
     const newLeft = Math.min(q.fresh.length, Math.max(0, newPerDay() - newWordsToday()));
-    queueTxt = `Due: ${dueN} · New left today: ${newLeft}`;
+    queueTxt = `Due: ${dueN} · New left today: ${newLeft}` + (!newLeft && q.fresh.length ? ' (daily limit reached, you can keep going)' : '');
   }
   document.getElementById('sessionBar').textContent =
     [queueTxt, session.answered ? `This session: ${session.correct}/${session.answered} correct` : ''].filter(Boolean).join('  ·  ');
