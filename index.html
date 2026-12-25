@@ -667,6 +667,7 @@
   .step-c{margin-left:6px;font-size:12px;font-weight:500;opacity:.75;}
   .pick.step.empty:not(.on){opacity:.6;}
   .step-arrow{flex:none;color:var(--muted);font-size:14px;}
+  .btn.hard-on{color:var(--orange);}
   .pick.drill{font-size:12.5px;padding:5px 11px;}
   .mode-desc{grid-column:2;font-size:12.5px;color:var(--muted);line-height:1.4;margin-top:-2px;}
   @media (max-width:600px){
@@ -741,7 +742,7 @@
     </select>
     <select id="modeSel" hidden>
       <option value="normal">Type it</option><option value="flashcards">Flip cards</option><option value="article">de / het</option>
-      <option value="verbform">Verb forms</option><option value="cloze">Fill the gap</option>
+      <option value="verbform">Verb forms</option><option value="cloze">Fill the gap</option><option value="hard">Difficult words</option>
     </select>
     <div class="stats" id="statsBar"></div>
   </div>
@@ -769,6 +770,7 @@
         <button class="btn ghost" id="btnBack" title="Go back one word (Alt+B)" disabled>← Back</button>
         <button class="btn ghost" id="btnHint" title="Give me a hint (Alt+H)">? Hint</button>
         <button class="btn ghost" id="btnReveal" title="Reveal answer (Alt+R)">Reveal</button>
+        <button class="btn ghost" id="btnHard" title="Mark or unmark as difficult (Alt+D)" aria-pressed="false">☆ Difficult</button>
         <button class="btn ghost" id="btnKnow" title="I already know this: never ask again, in any mode (Alt+K)">✓ Know it</button>
       </div>
       <div class="feedback" id="feedback"></div>
@@ -802,6 +804,7 @@
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>1…3</kbd></td><td>Insert a quick word (de, het, hebben, zijn…) into the focused blank</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>R</kbd></td><td>Reveal the answer (counts as needs-practice)</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>K</kbd></td><td>“Know it” — retire this word so it never appears again</td></tr>
+      <tr><td><kbd class="mod">Alt</kbd> + <kbd>D</kbd></td><td>Mark or unmark the word as ★ Difficult</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>H</kbd></td><td>Hint — reveal the article / auxiliary / first letters</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>B</kbd></td><td>Back — go one word back (only 1 step; disabled at start)</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>P</kbd></td><td>Hear pronunciation (Dutch TTS)</td></tr>
@@ -920,7 +923,7 @@
 /* ============================================================
    Dutch Vocab Trainer — single-file app
    ============================================================ */
-const APP_VERSION = '1.7.0';   // bump on meaningful changes; surfaced in the header
+const APP_VERSION = '1.8.0';   // bump on meaningful changes; surfaced in the header
 const LS = {
   deck: 'dvt_deck_v1',
   prog: 'dvt_progress_v1',
@@ -1061,11 +1064,12 @@ let timingFocusLost = 0;                // accumulated focus-loss ms during this
 let timingLastBlur = 0;                 // ms epoch of current blur (0 if focused)
 let timingValid = true;                 // false if AFK > FOCUS_LOSS_DISCARD_MS
 let timingExcluded = false;             // hint/reveal used → don't record
+let longTimingMs = 0;                   // an answer over TIMING_CAP_MS (up to 3 min): kept out of the averages, but it is slow
 let lastTimingMs = null;                // last captured timing; consumed by recordResult/showFeedback
 
 function startTimingForCurrent(){
   timingStart = Date.now(); timingFocusLost = 0; timingLastBlur = 0;
-  timingValid = true; timingExcluded = false; lastTimingMs = null;
+  timingValid = true; timingExcluded = false; lastTimingMs = null; longTimingMs = 0;
 }
 function pauseTimingHandler(){
   if(timingStart > 0 && timingLastBlur === 0) timingLastBlur = Date.now();
@@ -1083,6 +1087,7 @@ function stopTiming(){
   const elapsed = Date.now() - timingStart - timingFocusLost;
   timingStart = 0;
   if(!timingValid || timingExcluded){ lastTimingMs = null; return null; }
+  if(elapsed > TIMING_CAP_MS && elapsed < 180000) longTimingMs = elapsed;
   if(elapsed > TIMING_CAP_MS || elapsed < 100){ lastTimingMs = null; return null; }
   lastTimingMs = elapsed;
   return elapsed;
@@ -1606,7 +1611,8 @@ const MODE_CHIPS = [
   ['flashcards', '🃏 Flip cards', 'Stage 1: get to know new words. Knew a card twice? It moves to Type it.'],
   ['article', 'de / het', 'Nouns only: pick the right article. Fast drill, random order.'],
   ['verbform', 'Verb forms', 'Verbs only: practise the perfectum and imperfectum.'],
-  ['cloze', 'Fill the gap', 'Complete a real example sentence with the missing word.']];
+  ['cloze', 'Fill the gap', 'Complete a real example sentence with the missing word.'],
+  ['hard', '★ Difficult words <span class="step-c" id="hardCount"></span>', 'Type only the words you often get wrong or answer slowly, plus the ones you marked ★. Uses the lists and word types chosen above.']];
 function renderChoosers(){
   const mode = settings.practiceMode || 'normal';
   const chip = (group, [v, label], on) => `<button type="button" class="pick ${on ? 'on' : ''}" role="radio" aria-checked="${on}" data-${group}="${v}">${label}</button>`;
@@ -1617,7 +1623,7 @@ function renderChoosers(){
   // Learn words = the two-stage path (1 Flip cards → 2 Type it); the rest are independent drills
   const step = (v, n, label) => { const on = v === mode; return `<button type="button" class="pick step ${on ? 'on' : ''}" role="radio" aria-checked="${on}" data-mode="${v}"><span class="step-n">${n}</span>${label}<span class="step-c" id="stepCount-${v}"></span></button>`; };
   mc.innerHTML = step('flashcards', 1, '<span class="step-e">🃏 </span>Flip cards') + '<span class="step-arrow" aria-hidden="true">→</span>' + step('normal', 2, '<span class="step-e">✍️ </span>Type it');
-  dc.innerHTML = MODE_CHIPS.filter(c => !['normal', 'flashcards'].includes(c[0])).map(c => chip('mode', c, c[0] === mode).replace('class="pick', 'class="pick drill')).join('');
+  dc.innerHTML = MODE_CHIPS.filter(c => !['normal', 'flashcards'].includes(c[0])).sort((x, y) => (y[0] === 'hard') - (x[0] === 'hard')).map(c => chip('mode', c, c[0] === mode).replace('class="pick', 'class="pick drill')).join('');
   updateStepCounts();
   const m = MODE_CHIPS.find(c => c[0] === mode);
   const md = document.getElementById('modeDesc'); if(md) md.hidden = true;   // explained in the App tour
@@ -1639,7 +1645,9 @@ function renderChoosers(){
 function updateStepCounts(){
   const f = document.getElementById('stepCount-flashcards'), t = document.getElementById('stepCount-normal');
   if(!f || !t || !deck.length) return;
-  const sp = scopePool(); let ready = 0; for(const w of sp) if(isTypeReady(w)) ready++;
+  const sp = scopePool();
+  const hc = document.getElementById('hardCount'); if(hc) hc.textContent = sp.filter(w => isTypeReady(w) && isHardWord(w)).length;
+  let ready = 0; for(const w of sp) if(isTypeReady(w)) ready++;
   const flip = sp.length - ready;
   f.innerHTML = flip + '<span class="step-w"> to learn</span>'; t.innerHTML = ready + '<span class="step-w"> ready</span>';
   f.parentElement.classList.toggle('empty', !flip); t.parentElement.classList.toggle('empty', !ready);
@@ -1852,6 +1860,7 @@ function pool(){
   else if(mode === 'verbform') p = p.filter(w => w.type === 'verb');
   else if(mode === 'cloze')    p = p.filter(w => w.type !== 'sentence' && (w.example || '').includes('**'));
   else if(mode === 'flashcards') p = p.filter(w => !isTypeReady(w));   // ready words have left flip cards
+  else if(mode === 'hard')       p = p.filter(w => isTypeReady(w) && isHardWord(w));
   else if(mode === 'normal')     p = p.filter(w => isTypeReady(w));    // Type it: only words that are ready
   return p;
 }
@@ -2019,6 +2028,13 @@ function pickNext(){
 
   const order = settings.pickOrder || 'fsrs';
   pickReason = '';
+  // DIFFICULT WORDS: go round the whole set (longest ago first); a missed word comes back after ~10 minutes.
+  if(settings.practiceMode === 'hard'){
+    const now = Date.now(), rec = w => progress[w.id] || {};
+    const c = fullPool.length > 1 ? fullPool.filter(w => w.id !== lastId) : fullPool.slice();
+    const back = c.filter(w => rec(w).step && (rec(w).due || 0) <= now);
+    return (back.length ? back : c).sort((a, b) => (rec(a).last || 0) - (rec(b).last || 0))[0];
+  }
 
   // SEQUENTIAL: walk through xlsx order, wrapping at the end.
   // Find lastId's position; pick the next index (or 0 if not found).
@@ -2605,6 +2621,10 @@ function next(forceWord){
       empty.innerHTML = `<h2>Nothing ready to type yet</h2><p>Words move to Type it after you knew them <b>${FC_READY_DAYS} times</b> in Flip cards. ${learning} word${learning === 1 ? '' : 's'} in these lists ${learning === 1 ? 'is' : 'are'} still in Flip cards.</p>` + switchTo('flashcards', '🃏 Go to Flip cards');
       wire(); return;
     }
+    if(md === 'hard'){
+      empty.innerHTML = `<h2>No difficult words here 🎉</h2><p>Words you often get wrong or answer slowly in these lists are collected here by themselves. You can also mark one with <b>☆ Difficult</b> under the question.</p>` + switchTo('normal', '✍️ Go to Type it');
+      wire(); return;
+    }
     if(md === 'flashcards' && all.length){
       empty.innerHTML = `<h2>All ready to type 🎉</h2><p>You knew every word in these lists ${FC_READY_DAYS} times. Time to type them.</p>` + switchTo('normal', '✍️ Go to Type it');
       wire(); return;
@@ -2731,7 +2751,7 @@ function classify(w){
   return 'learning';                    // learning | needs | mastered grouped
 }
 function updateStats(){
-  try{ updateStepCounts(); }catch(_){}
+  try{ updateStepCounts(); renderHardBtn(); }catch(_){}
   const p = pool();
   let nw=0,lr=0,kn=0,need=0,flip=0,ready=0;
   scopePool().forEach(w=>{ const s = statusOf(w);
@@ -2780,6 +2800,7 @@ function updateStats(){
     `</span>`;
   let queueTxt = '';
   if((settings.pickOrder || 'fsrs') === 'fsrs' && (settings.practiceMode || 'normal') === 'flashcards') queueTxt = flashcardQueueText(p);
+  else if(settings.practiceMode === 'hard') queueTxt = `Difficult words left: ${p.length}`;
   else if((settings.pickOrder || 'fsrs') === 'fsrs' && (settings.practiceMode || 'normal') !== 'article'){
     const q = smartQueue(p);
     const dueN = q.relearn.length + q.due.length;
@@ -3794,6 +3815,42 @@ function check(){
 function mark(inp, ok){ inp.classList.remove('ok','bad'); inp.classList.add(ok?'ok':'bad'); }
 
 /* ---------- learning from mistakes: tips, retype, problem words ---------- */
+// Difficult words. p.tr = the last typed results, oldest first: x wrong, s slow or with a hint, o right and quick.
+// In: 2 of the last 6 were x/s. Out: HARD_OUT quick right answers in a row. p.hard = marked by hand, stays until unmarked.
+const HARD_OUT = 3, SLOW_MIN_MS = 6000;
+const answerLen = w => String((w.type === 'verb' ? [w.infinitive, w.perfectum, w.imperfectum] : [dutchOf(w), w.plural]).filter(Boolean).join(' ')).length;
+let avgLenCache = { deck: null, by: {} };
+function isSlow(w, ms){
+  const med = timingMedianFor(w.type); if(!ms || !med || ms < SLOW_MIN_MS) return false;
+  if(avgLenCache.deck !== deck) avgLenCache = { deck, by: {} };
+  if(!avgLenCache.by[w.type]){ const l = deck.filter(x => x.type === w.type).map(answerLen); avgLenCache.by[w.type] = l.reduce((a, b) => a + b, 0) / l.length || 1; }
+  return ms >= 1.5 * med * Math.max(1, answerLen(w) / avgLenCache.by[w.type]);   // long answers may take longer
+}
+function trOf(p, w){
+  if(typeof p.tr === 'string') return p.tr;
+  // answers from before v1.8.0: judged by the totals kept then
+  const often = (p.lapses || 0) >= 2 || ((p.wrong || 0) >= 2 && p.wrong / (p.seen || 1) >= 0.34);
+  return often ? 'xx' : (p.lastTimings || []).filter(t => isSlow(w, t)).length >= 2 ? 'ss' : '';
+}
+function isHardWord(w){
+  const p = w && progress[w.id]; if(!p || p.retired) return false;
+  return !!p.hard || trOf(p, w).slice(-6).replace(/o/g, '').length >= 2;
+}
+function nextTr(tr, res){ tr = (tr + res).slice(-8); return tr.endsWith('o'.repeat(HARD_OUT)) ? '' : tr; }
+function renderHardBtn(){
+  const b = document.getElementById('btnHard'); if(!b || !current) return;
+  const on = isHardWord(current);
+  b.textContent = on ? '★ Difficult' : '☆ Difficult'; b.classList.toggle('hard-on', on); b.setAttribute('aria-pressed', on);
+}
+function toggleHard(){
+  if(!current) return;
+  const w = current, on = !isHardWord(w);
+  const p = progress[w.id] || { seen: 0, correct: 0, wrong: 0, last: 0, state: 'new' };
+  p.hard = on; p.hookAt = Date.now();        // hookAt: the newest edit wins when devices sync
+  if(!on) p.tr = '';
+  progress[w.id] = p; save(); updateStats();
+  toast(!on ? 'Removed from Difficult words.' : isTypeReady(w) ? '★ Added to Difficult words. It stays there until you unmark it.' : '★ Marked. It joins Difficult words once it is ready to type.');
+}
 const PROBLEM_LAPSES = 3;   // missed this many times after first learning it → problem word
 function isProblem(w){ const p = w && progress[w.id]; return !!(p && !p.retired && (p.lapses || 0) >= PROBLEM_LAPSES); }
 function listTagText(w){ return (w.list || '') + (isProblem(w) ? ' · 🩹 problem word' : ''); }
@@ -3979,6 +4036,7 @@ function markTypo(){
   const g = lastGraded;
   if(!g || g.ok || !current || g.id !== current.id) return;
   const p = g.before || { seen: 0, correct: 0, wrong: 0, last: 0, state: 'new' };
+  p.tr = nextTr(trOf(p, current), 'o');
   p.seen++; p.correct++; p.last = Date.now();
   Object.assign(p, fsrsUpdate(p, 2));
   p.box = Math.min(5, (p.box || 0) + 1);
@@ -4006,6 +4064,7 @@ function recordResult(ok, opts){
   const id = current.id;
   lastGraded = { id, ok, submode: currentSubmode, before: progress[id] ? JSON.parse(JSON.stringify(progress[id])) : null };
   const p = progress[id] || { seen: 0, correct: 0, wrong: 0, last: 0, state: 'new' };
+  const trBefore = trOf(p, current), wasHard = isHardWord(current);
   p.seen++; p.last = Date.now();
   if(ok){ p.correct++; } else { p.wrong++; }
   // The de/het drill only nudges the schedule; every other mode is a full review.
@@ -4016,9 +4075,12 @@ function recordResult(ok, opts){
   session.answered++; if(ok) session.correct++;
   // Capture response time NOW (or pick up the value already captured by revealSentence)
   const elapsed = stopTiming();
-  if(elapsed && current && (current.type !== 'sentence' || sentenceRevealed)){
+  // de/het taps are much quicker than typing, so they stay out of the typing times
+  if(elapsed && current && currentSubmode !== 'article' && (current.type !== 'sentence' || sentenceRevealed)){
     processTiming(elapsed, current);
   }
+  p.tr = currentSubmode === 'article' ? trBefore : nextTr(trBefore, !ok ? 'x' : (hintUsed || isSlow(current, elapsed || longTimingMs)) ? 's' : 'o');
+  if(wasHard && !isHardWord(current)){ const en = current.english; setTimeout(() => toast(`💪 “${en}” left Difficult words: ${HARD_OUT} quick right answers in a row.`), 300); }
   bumpStreak();
   // Earn freeze-points on correct answers; auto-convert when threshold hit (capped at FREEZE_MAX)
   if(ok){
@@ -4140,6 +4202,7 @@ document.getElementById('btnReveal').addEventListener('click', reveal);
 document.getElementById('btnKnow').addEventListener('click', retireCurrent);
 document.getElementById('btnHint').addEventListener('click', showHint);
 document.getElementById('btnBack').addEventListener('click', goBack);
+document.getElementById('btnHard').addEventListener('click', toggleHard);
 
 document.addEventListener('keydown', e=>{
   // close modals on Esc; also dismiss the typo-grace prompt with Esc
@@ -4182,6 +4245,7 @@ document.addEventListener('keydown', e=>{
     }
     if(e.code==='KeyR'){ e.preventDefault(); reveal(); return; }
     if(e.code==='KeyK'){ e.preventDefault(); retireCurrent(); return; }
+    if(e.code==='KeyD'){ e.preventDefault(); toggleHard(); return; }
     if(e.code==='KeyH'){ e.preventDefault(); showHint(); return; }
     if(e.code==='KeyP'){ e.preventDefault(); if(current) speak(primarySpeakable(current)); return; }
     if(e.code==='KeyB'){ e.preventDefault(); goBack(); return; }
@@ -4525,7 +4589,7 @@ function browseBase(){
   if(typeFilter!=='all') p=p.filter(typeOk);
   return p;
 }
-const STATUS_DEFS = [['all','All'],['new','New'],['flip','In flip cards'],['ready','Ready to type'],['learning','Learning'],['needs','Needs practice'],['known','Known'],['mastered','Mastered'],['problem','🩹 Problem words']];
+const STATUS_DEFS = [['all','All'],['new','New'],['flip','In flip cards'],['ready','Ready to type'],['learning','Learning'],['needs','Needs practice'],['known','Known'],['mastered','Mastered'],['hard','★ Difficult'],['problem','🩹 Problem words']];
 function answerSummary(w){
   if(w.type==='verb') return `${mainAnswerHtml(w, w.infinitive)} · ${escapeHtml(w.perfectum)}${pastPrepHtml(w, 'perfectum')} · ${escapeHtml(w.imperfectum)}${pastPrepHtml(w, 'imperfectum')}`;
   if(w.type==='noun') return mainAnswerHtml(w, w.dutch)+(w.plural?` <span style="opacity:.6">/ ${escapeHtml(w.plural)}</span>${pastPrepHtml(w, 'plural')}`:'');
@@ -4547,7 +4611,7 @@ function renderList(){
   document.getElementById('listScopeNote').innerHTML = note;
   // Counts reflect what's visible after the search filter
   const counts = {all:filtered.length, new:0, flip:0, ready:0, learning:0, needs:0, known:0, mastered:0};
-  filtered.forEach(w => { counts[statusOf(w)]++; if(isProblem(w)) counts.problem = (counts.problem || 0) + 1; });
+  filtered.forEach(w => { counts[statusOf(w)]++; if(isProblem(w)) counts.problem = (counts.problem || 0) + 1; if(isHardWord(w)) counts.hard = (counts.hard || 0) + 1; });
   document.getElementById('statusFilter').innerHTML = STATUS_DEFS.map(([k,l])=>
     `<button class="sfbtn ${listStatus===k?'active':''}" data-st="${k}">${l} (${counts[k]||0})</button>`).join('');
   document.querySelectorAll('#statusFilter .sfbtn').forEach(b=>
@@ -4555,7 +4619,7 @@ function renderList(){
   // # = the word's position in this list in Excel order (row order, sheet by sheet: nouns, verbs, …).
   // It stays the same when you search, filter or sort A–Z, so “#57” always means the same word.
   const num = new Map(base.map((w, i) => [w.id, i + 1]));
-  let rows = filtered.filter(w => listStatus==='all' || (listStatus==='problem' ? isProblem(w) : statusOf(w)===listStatus));
+  let rows = filtered.filter(w => listStatus==='all' || (listStatus==='problem' ? isProblem(w) : listStatus==='hard' ? isHardWord(w) : statusOf(w)===listStatus));
   if((settings.listSort || 'excel') === 'az') rows.sort((a,b)=>a.english.localeCompare(b.english));
   document.getElementById('wlSort').value = settings.listSort || 'excel';
   const jump = document.getElementById('wlJump'); jump.max = base.length;
@@ -4602,7 +4666,7 @@ document.getElementById('wlJump').addEventListener('keydown', e=>{
   if(!(n >= 1 && n <= base.length)){ toast(`Pick 1 to ${base.length}.`); return; }
   const w = base[n - 1];
   if(listSearch && !wordMatchesSearch(w, listSearch)){ listSearch = ''; document.getElementById('wlSearch').value = ''; }
-  if(listStatus !== 'all' && (listStatus === 'problem' ? !isProblem(w) : statusOf(w) !== listStatus)) listStatus = 'all';
+  if(listStatus !== 'all' && (listStatus === 'problem' ? !isProblem(w) : listStatus === 'hard' ? !isHardWord(w) : statusOf(w) !== listStatus)) listStatus = 'all';
   expandedWordId = w.id;
   renderList();
   const tr = [...document.querySelectorAll('#wordTableWrap [data-expand]')].find(r => r.dataset.expand === w.id);
@@ -5199,7 +5263,7 @@ const TOUR_STEPS = [
   ['🎯', 'Learn in two stages', `<ul><li><b>🃏 Flip cards</b> first: think of the answer, flip, and say if you knew it. A card you knew comes back the next day, then two days later.</li>
      <li>Knew it <b>twice</b> (the same day is fine)? The word is <b>ready to type</b>: it leaves Flip cards and moves to <b>✍️ Type it</b>, where you type the Dutch.</li>
      <li><b>de / het</b>: articles only.</li><li><b>Verb forms</b>: perfectum and imperfectum.</li>
-     <li><b>Fill the gap</b>: complete a real sentence.</li></ul>`],
+     <li><b>Fill the gap</b>: complete a real sentence.</li><li><b>★ Difficult words</b>: type only the words you often miss or answer slowly. Mark one yourself with ☆ Difficult.</li></ul>`],
   ['✍️', 'When you answer', `<ul><li>Press <b>Enter</b> to check, and <b>Enter</b> again for the next card. <b>Hint</b> and <b>Reveal</b> help when you're stuck.</li>
      <li>When the answer needs a preposition (<i>wachten <b>op</b></i>), the card says <b>answer: verb + preposition</b>.</li>
      <li>Preposition cards ask for the word that goes with a key word (<i>uitzicht ___</i>). The label says if it's a <b>vaste prepositie</b> (always this one) or <b>geen vaste prepositie</b> (it depends on the meaning).</li>
