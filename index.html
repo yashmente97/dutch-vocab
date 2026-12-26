@@ -923,7 +923,7 @@
 /* ============================================================
    Dutch Vocab Trainer — single-file app
    ============================================================ */
-const APP_VERSION = '1.8.1';   // bump on meaningful changes; surfaced in the header
+const APP_VERSION = '1.9.0';   // bump on meaningful changes; surfaced in the header
 const LS = {
   deck: 'dvt_deck_v1',
   prog: 'dvt_progress_v1',
@@ -944,6 +944,7 @@ const DEFAULT_SETTINGS = {
   requireBothImperfect: false, // verbs: one past form is enough
   autoAdvance: false,        // default OFF: stay on the feedback view so you can read notes and decide whether to "Know it"
   dailyGoal: 20,             // daily target number of correct answers
+  autoMaster: 30,            // a right typed answer with this strength (days) moves the word to Mastered; 0 = off
   newPerDay: 20,             // smart order: max new words introduced per day (reviews always come first)
   autoSpeak: true,           // auto-play Dutch pronunciation on check/reveal
   autoSpeakExample: true,    // after the word, also auto-play the example sentence
@@ -2810,7 +2811,7 @@ function updateStats(){
       seg('prac', need, 'weak', 'Needs practice — you got these wrong recently')+
       seg('learn', lr, 'learning', 'In progress')+
       seg('known', kn, 'known', 'Answered correctly several times')+
-      seg('mastered', mastered, 'mastered', 'Marked as known — hidden from practice (manage in Settings)')+
+      seg('mastered', mastered, 'mastered', 'Finished: not asked any more (manage in Settings)')+
     `</span>`;
   let queueTxt = '';
   if((settings.pickOrder || 'fsrs') === 'fsrs' && (settings.practiceMode || 'normal') === 'flashcards') queueTxt = flashcardQueueText(p);
@@ -4095,6 +4096,7 @@ function recordResult(ok, opts){
   }
   p.tr = currentSubmode === 'article' ? trBefore : nextTr(trBefore, !ok ? 'x' : (hintUsed || isSlow(current, elapsed || longTimingMs)) ? 's' : 'o');
   if(wasHard && !isHardWord(current)){ const en = current.english; setTimeout(() => toast(`💪 “${en}” left Difficult words: ${HARD_OUT} quick right answers in a row.`), 300); }
+  if(ok) maybeAutoMaster(current, p);
   bumpStreak();
   // Earn freeze-points on correct answers; auto-convert when threshold hit (capped at FREEZE_MAX)
   if(ok){
@@ -4197,6 +4199,18 @@ function reveal(){
   recordResult(false); lastGraded.gaveUp = true;
   showFeedback(false, items);
 }
+// Known → Mastered by itself: after a right answer in Type it / Difficult words, once the word is strong enough.
+// Not for difficult words, nor for words you brought back yourself (p.keep).
+function autoMasterDays(){ const n = settings.autoMaster; return typeof n === 'number' ? n : 30; }
+function maybeAutoMaster(w, p){
+  const need = autoMasterDays();
+  if(!need || p.retired || p.keep || !['normal', 'hard'].includes(settings.practiceMode || 'normal')) return false;
+  if(p.state !== 'review' || (p.stability || 0) < need || isHardWord(w)) return false;
+  p.retired = true; p.autoMastered = Date.now();
+  setTimeout(() => toastUndo(`🏆 “${w.english}” is mastered. It won’t be asked again.`, () => { bringBack(w.id); save(); updateStats(); toast('Brought back into practice.'); }), 300);
+  return true;
+}
+function bringBack(id){ const p = progress[id]; if(p){ p.retired = false; p.keep = true; p.hookAt = Date.now(); } }
 function retireCurrent(){
   if(!current) return;
   const id = current.id, label = current.english;
@@ -4204,7 +4218,7 @@ function retireCurrent(){
   p.retired = true; p.box = 5; p.last = Date.now();
   progress[id] = p; lastRetiredId = id; save();
   toastUndo(`“${label}” marked as known — won’t appear again.`, ()=>{
-    if(progress[id]) progress[id].retired = false; save(); updateStats();
+    bringBack(id); save(); updateStats();
     toast('Brought back into practice.');
   });
   next();
@@ -4442,7 +4456,11 @@ function renderSettings(){
     <div><div>Slow cards: ${slow.length}</div><div class="desc">Cards that took longer than ${SLOW_MS / 1000} s to respond on this device. Slowest: ${(Math.max(...slow.map(x => x.total)) / 1000).toFixed(1)} s.</div></div>
     <button class="btn ghost" id="slowCopy" type="button">Copy details</button>
   </div>` : '';
-  c.innerHTML = slowRow + themeRow + goalRow + orderRow + newRow + voiceRow + rateRow + (CFG ? '' : audioRow + voiceLabelRow) + SETTING_DEFS.map(([k,t,d])=>`
+  const masterRow = `<div class="setrow">
+    <div><div>Move Known words to Mastered</div><div class="desc">Mastered words are not asked again. If you get a word right each time it is due: Fast = 2 right answers (about 4 days), Normal = 3 (about 3 weeks), Careful = 4 (about 2 months). Never for ★ difficult words. You can always bring a word back.</div></div>
+    <select id="autoMasterSel" class="theme-sel">${[[7, 'Fast'], [30, 'Normal'], [90, 'Careful'], [0, 'Never']].map(([v, t]) => `<option value="${v}" ${autoMasterDays() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+  </div>`;
+  c.innerHTML = slowRow + themeRow + goalRow + orderRow + newRow + masterRow + voiceRow + rateRow + (CFG ? '' : audioRow + voiceLabelRow) + SETTING_DEFS.map(([k,t,d])=>`
     <div class="setrow">
       <div><div>${t}</div><div class="desc">${d}</div></div>
       <label class="switch"><input type="checkbox" data-set="${k}" ${settings[k]?'checked':''}/><span class="slider"></span></label>
@@ -4461,6 +4479,8 @@ function renderSettings(){
   if(goalInp) goalInp.addEventListener('change', ()=>{ const n = parseInt(goalInp.value,10); if(n>0) settings.dailyGoal = n; save(); updateStats(); });
   const newInp = document.getElementById('newPerDayInput');
   if(newInp) newInp.addEventListener('change', ()=>{ const n = parseInt(newInp.value,10); if(n>0) settings.newPerDay = n; save(); updateStats(); });
+  const amSel = document.getElementById('autoMasterSel');
+  if(amSel) amSel.addEventListener('change', ()=>{ settings.autoMaster = +amSel.value; save(); });
   const orderSel = document.getElementById('pickOrderSel');
   if(orderSel) orderSel.addEventListener('change', ()=>{
     settings.pickOrder = orderSel.value; save();
@@ -4502,11 +4522,11 @@ function renderSettings(){
   // mastered words management
   const mastered = deck.filter(w=>progress[w.id] && progress[w.id].retired).length;
   const mr = document.getElementById('masteredRow');
-  mr.innerHTML = `<div><div>Mastered words</div><div class="desc">${mastered} word(s) hidden from practice because you marked them “Know it”. They never reappear until you bring them back.</div></div>
+  mr.innerHTML = `<div><div>Mastered words</div><div class="desc">${mastered} word(s) hidden from practice, because you marked them “Know it” or they were mastered automatically. They never reappear until you bring them back.</div></div>
     <button class="btn ghost" id="btnRestoreMastered" ${mastered?'':'disabled'}>Bring back all</button>`;
   const b = document.getElementById('btnRestoreMastered');
   if(b) b.addEventListener('click', ()=>{
-    Object.keys(progress).forEach(id=>{ if(progress[id]) progress[id].retired=false; });
+    Object.keys(progress).forEach(id=>{ if(progress[id] && progress[id].retired) bringBack(id); });
     save(); renderSettings(); updateStats(); toast('Mastered words brought back into practice.');
   });
 }
@@ -4665,7 +4685,7 @@ function renderList(){
   }));
   document.querySelectorAll('#wordTableWrap [data-restore]').forEach(b=>b.addEventListener('click',(e)=>{
     e.stopPropagation();
-    const id=b.dataset.restore; if(progress[id]) progress[id].retired=false; save(); renderList(); updateStats();
+    const id=b.dataset.restore; bringBack(id); save(); renderList(); updateStats();
   }));
 }
 document.getElementById('btnList').addEventListener('click', openList);
