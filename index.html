@@ -724,6 +724,11 @@
   .tour-dots i{width:7px;height:7px;border-radius:50%;background:var(--line);}
   .tour-dots i.on{background:var(--orange);width:18px;border-radius:4px;}
   .tour-actions{display:flex;gap:8px;align-items:center;margin-top:12px;}
+#btnToType[hidden]{display:none}
+@media (max-width:480px){
+  /* flip cards: the four small buttons in two rows of two */
+  #btnToType:not([hidden]), #btnToType:not([hidden]) + #btnKnow{flex:1 1 40%!important; padding:8px 2px!important; white-space:nowrap; font-size:13px!important}
+}
 </style>
 </head>
 <body>
@@ -809,6 +814,7 @@
         <button class="btn ghost" id="btnHint" title="Give me a hint (Alt+H)">? Hint</button>
         <button class="btn ghost" id="btnReveal" title="Reveal answer (Alt+R)">Reveal</button>
         <button class="btn ghost" id="btnHard" title="Mark or unmark as difficult (Alt+D)" aria-pressed="false">☆ Difficult</button>
+        <button class="btn ghost" id="btnToType" title="Skip the flip cards for this word: ask it in Type it from now on (T)" hidden>✍️ Move to Type it</button>
         <button class="btn ghost" id="btnKnow" title="I already know this: never ask again, in any mode (Alt+K)">✓ Know it</button>
       </div>
       <div class="feedback" id="feedback"></div>
@@ -842,6 +848,7 @@
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>1…3</kbd></td><td>Insert a quick word (de, het, hebben, zijn…) into the focused blank</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>R</kbd></td><td>Reveal the answer (counts as needs-practice)</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>K</kbd></td><td>“Know it” — retire this word so it never appears again</td></tr>
+      <tr><td><kbd>T</kbd></td><td>Flip cards: move this word to Type it now</td></tr>
       <tr><td><kbd class="mod">Alt</kbd> + <kbd>D</kbd></td><td>Mark or unmark the word as ★ Difficult</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>H</kbd></td><td>Hint — reveal the article / auxiliary / first letters</td></tr>
       <tr><td><kbd class="mod">Alt</kbd>+<kbd>B</kbd></td><td>Back — go one word back (only 1 step; disabled at start)</td></tr>
@@ -965,7 +972,7 @@
 /* ============================================================
    Dutch Vocab Trainer — single-file app
    ============================================================ */
-const APP_VERSION = '1.11.1';   // bump on meaningful changes; surfaced in the header
+const APP_VERSION = '1.12.0';   // bump on meaningful changes; surfaced in the header
 const LS = {
   deck: 'dvt_deck_v1',
   prog: 'dvt_progress_v1',
@@ -1651,7 +1658,7 @@ function buildScopeOptions(){
 const TYPE_CHIPS = [['all', 'All'], ['noun', 'Nouns'], ['verb', 'Verbs'], ['adjective', 'Adjectives'], ['preposition', 'Prepositions'], ['sentence', 'Sentences']];
 const MODE_CHIPS = [
   ['normal', '✍️ Type it', 'Type the Dutch for words that are ready (known twice in Flip cards). The app decides what to review and when.'],
-  ['flashcards', '🃏 Flip cards', 'Stage 1: get to know new words. Knew a card twice? It moves to Type it.'],
+  ['flashcards', '🃏 Flip cards', 'Stage 1: get to know new words. Knew a card twice? It moves to Type it. Or press “Move to Type it”.'],
   ['article', 'de / het', 'Nouns only: pick the right article. Fast drill, random order.'],
   ['verbform', 'Verb forms', 'Verbs only: practise the perfectum and imperfectum.'],
   ['cloze', 'Fill the gap', 'Complete a real example sentence with the missing word.'],
@@ -2449,6 +2456,20 @@ function advanceFlashcard(knew){
   flashcardRevealed = false;
   next();
 }
+// “Move to Type it”: ready to type right away, without knowing the card twice first. Works before and after flipping.
+function moveToType(){
+  if(!current || currentSubmode !== 'flashcards' || fcAnimating || isTypeReady(current)) return;
+  const k = 'fc::' + current.id, label = current.english, now = Date.now();
+  const old = progress[k] ? { ...progress[k] } : { state: 'fc', reps: 0, lapses: 0, ivl: 0, kd: 0, kdDay: '', due: now };
+  progress[k] = { ...old, state: 'fc', ivl: 0, kd: FC_READY_DAYS, kdDay: todayStr(), ready: true, readyAt: now, due: now, last: now };
+  save();
+  toastUndo(`✍️ “${label}” moved to Type it.`, () => {
+    progress[k] = { ...old, last: Date.now() };        // newest wins when syncing, so the undo reaches other devices too
+    save(); updateStats(); toast('Back in Flip cards.');
+  });
+  flashcardRevealed = false;
+  next();
+}
 // ---- Swipe & animations for flip cards: drag right = I knew it, left = I didn't know.
 // The card tilts with your finger, a stamp fades in, and past the threshold it flies off; the next card slides in.
 // Tap the card (not a button) to show the answer. Buttons and keys use the same fly-out.
@@ -2727,6 +2748,7 @@ function next(forceWord){
   const mode = settings.practiceMode || 'normal';
   const bk = document.getElementById('btnKnow');
   bk.textContent = mode === 'flashcards' ? '✓ Known everywhere' : '✓ Know it';
+  document.getElementById('btnToType').hidden = mode !== 'flashcards' || isTypeReady(current);
   if(current.type === 'sentence' && mode !== 'flashcards'){ currentSubmode = 'sentence'; renderSentenceQuestion(current); return; }
   if(current.type === 'preposition' && mode !== 'flashcards'){ currentSubmode = 'preposition'; renderPrepositionQuestion(current); return; }
   if(mode === 'flashcards'){ currentSubmode = 'flashcards'; renderFlashcardQuestion(current); return; }
@@ -4270,6 +4292,7 @@ function retireCurrent(){
 document.getElementById('btnCheck').addEventListener('click', check);
 document.getElementById('btnReveal').addEventListener('click', reveal);
 document.getElementById('btnKnow').addEventListener('click', retireCurrent);
+document.getElementById('btnToType').addEventListener('click', moveToType);
 document.getElementById('btnHint').addEventListener('click', showHint);
 document.getElementById('btnBack').addEventListener('click', goBack);
 document.getElementById('btnHard').addEventListener('click', toggleHard);
@@ -4341,6 +4364,7 @@ document.addEventListener('keydown', e=>{
     if(e.repeat && (e.key === 'Enter' || e.code === 'KeyY' || e.code === 'KeyN')){ e.preventDefault(); return; }   // a held key is one press
     if(fcAnimating){ if(e.key === 'Enter'){ e.preventDefault(); fcQueuedReveal = true; } return; }
     if(!current) return;                                  // end screen: nothing to flip
+    if(e.code === 'KeyT'){ e.preventDefault(); if(!e.repeat) moveToType(); return; }
     slowKeyAt = e.timeStamp;
     if(!flashcardRevealed){
       if(e.key === 'Enter'){ e.preventDefault(); slowStart('show answer'); revealFlashcard(); slowEnd(); return; }
